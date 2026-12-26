@@ -5,6 +5,12 @@
         <item name="android:windowLayoutInDisplayCutoutMode" xmlns:tools="http://schemas.android.com/tools" tools:targetApi="28">shortEdges</item>
     </style>
     <style name="Dialog" parent="android:Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">#468CFF</item>
+        <item name="android:windowBackground">@drawable/dialog</item>
+        <item name="android:colorAccent">#FFCD46</item>
+        <item name="android:colorControlHighlight">#66468CFF</item>
+        <item name="android:textColorPrimary">#E2E6F5</item>
+        <item name="android:textColorHint">#A0A8CD</item>
+        <item name="android:listPreferredItemPaddingStart">24dp</item>
+        <item name="android:listPreferredItemPaddingEnd">24dp</item>
     </style>
 </resources>

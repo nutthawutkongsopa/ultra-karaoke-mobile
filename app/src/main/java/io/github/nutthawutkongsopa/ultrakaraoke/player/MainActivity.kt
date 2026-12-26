@@ -16,11 +16,13 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.FrameLayout
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CompletableFuture
@@ -125,16 +127,29 @@ class MainActivity : NativeActivity() {
         JSONObject().put("error", "${e.javaClass.simpleName}: ${e.message}")
     }.toString()
 
+    /** `title` is only given for the song search. */
     fun askText(title: String, text: String): String? = ask { b, done ->
-        val edit = EditText(this).apply {
+        val dp = resources.displayMetrics.density
+        val edit = EditText(b.context).apply {
+            setBackgroundResource(R.drawable.field)
+            textSize = 20f
+            if (title.isNotEmpty()) {
+                setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.search, 0, 0, 0)
+                compoundDrawablePadding = (12 * dp).toInt()
+            }
             hint = title
             setText(text)
             setSelection(this.text.length)
             inputType = InputType.TYPE_CLASS_TEXT
-            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            imeOptions = (if (title.isEmpty()) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_SEARCH) or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             setOnEditorActionListener { _, _, _ -> done(this.text.toString()); true }
         }
-        b.setView(edit) // no title: in landscape a phone keyboard leaves room for one line
+        val frame = FrameLayout(b.context).apply {
+            val gap = (16 * dp).toInt()
+            setPadding(gap, gap, gap, gap)
+            addView(edit)
+        }
+        b.setView(frame) // no title: in landscape a phone keyboard leaves room for one line
             .apply {
                 if (isTv()) { // a phone has the keyboard's own button and back
                     setPositiveButton(t("ตกลง", "OK")) { _, _ -> done(edit.text.toString()) }
@@ -143,7 +158,9 @@ class MainActivity : NativeActivity() {
             }
             .create().apply {
                 window!!.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+                window!!.setGravity(Gravity.TOP) // clear of the keyboard from the start
                 show()
+                window!!.setLayout(minOf(resources.displayMetrics.widthPixels, (720 * dp).toInt()), WindowManager.LayoutParams.WRAP_CONTENT)
             }
     }
 
@@ -180,7 +197,7 @@ class MainActivity : NativeActivity() {
             }
             val row = ask { b, done ->
                 b.setTitle(here?.path ?: title.ifEmpty { t("เลือกที่เก็บข้อมูล", "Choose a drive") })
-                    .setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, rows.map { it.first })) { _, i -> done("$i") }
+                    .setAdapter(ArrayAdapter(b.context, android.R.layout.simple_list_item_1, rows.map { it.first })) { _, i -> done("$i") }
                     .setNegativeButton(t("ยกเลิก", "Cancel"), null)
                 if (picked.isNotEmpty()) b.setPositiveButton(t("เพิ่ม ${picked.size} ไฟล์", "Add ${picked.size} files")) { _, _ -> done("done") }
                 b.create().apply {

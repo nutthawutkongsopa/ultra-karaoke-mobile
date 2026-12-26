@@ -1,0 +1,7 @@
+<!-- a text field of the player while it is typed in -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#06091E" />
+    <stroke android:width="2dp" android:color="#468CFF" />
+    <corners android:radius="10dp" />
+    <padding android:left="16dp" android:top="12dp" android:right="16dp" android:bottom="12dp" />
+</shape>
