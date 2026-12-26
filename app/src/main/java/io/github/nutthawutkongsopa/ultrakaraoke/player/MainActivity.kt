@@ -1,0 +1,199 @@
+package io.github.nutthawutkongsopa.ultrakaraoke.player
+
+import android.Manifest.permission.READ_EXTERNAL_STORAGE
+import android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+import android.app.AlertDialog
+import android.app.NativeActivity
+import android.app.PendingIntent
+import android.app.UiModeManager
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import android.text.InputType
+import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.CompletableFuture
+
+/**
+ * The window of the player, which is Rust and draws everything itself. It calls the `String` methods
+ * here (through `rfd/src/lib.rs`) for what only Java can do; they block its thread until the answer.
+ */
+@Suppress("DEPRECATION") // the older APIs are the ones every supported version has
+class MainActivity : NativeActivity() {
+    private var dialog: AlertDialog? = null
+    private var answer: CompletableFuture<String?>? = null
+    private var english = false
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // some Wi-Fi chips drop broadcasts, which is how the phone remote looks for the player; ends with the app
+        getSystemService(WifiManager::class.java)?.createMulticastLock("remote")?.acquire()
+        if (checkSelfPermission(WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(READ_EXTERNAL_STORAGE, WRITE_EXTERNAL_STORAGE), 1)
+        }
+    }
+
+    override fun onWindowFocusChanged(focused: Boolean) {
+        super.onWindowFocusChanged(focused)
+        if (focused) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+    }
+
+    override fun onPause() {
+        // NativeActivity now waits for the player's thread, which may be waiting for a dialog
+        answer?.complete(null)
+        dialog?.dismiss()
+        super.onPause()
+    }
+
+    /** Tells the player to pause. */
+    private external fun left()
+
+    override fun onStop() {
+        left()
+        super.onStop()
+    }
+
+    companion object {
+        init {
+            System.loadLibrary("ultra_karaoke") // NativeActivity loads it too, but `left` needs it known here
+        }
+    }
+
+    /** Show a dialog and wait for what it answers; null = closed without one. */
+    private fun ask(build: (AlertDialog.Builder, (String?) -> Unit) -> AlertDialog): String? {
+        val result = CompletableFuture<String?>()
+        runOnUiThread {
+            answer = result
+            dialog = build(AlertDialog.Builder(this)) { result.complete(it); dialog?.dismiss() }.also { d ->
+                d.setOnDismissListener { result.complete(null) }
+            }
+        }
+        return result.get()
+    }
+
+    private fun t(th: String, en: String) = if (english) en else th
+
+    fun setEnglish(on: String): String? {
+        english = on == "1"
+        return null
+    }
+
+    private fun isTv() = getSystemService(UiModeManager::class.java).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+
+    /** "tv" or "phone", and this device's name, a line each. */
+    fun device(): String {
+        val name = Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL
+        return (if (isTv()) "tv" else "phone") + "\n" + name
+    }
+
+    /** Hand an update of this app to the system, which asks the user (see InstallAnswer). Null or what went wrong. */
+    fun installApk(path: String): String? = try {
+        val installer = packageManager.packageInstaller
+        val id = installer.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL))
+        installer.openSession(id).use { session ->
+            session.openWrite("apk", 0, -1).use { out -> File(path).inputStream().use { it.copyTo(out) } }
+            val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0 // the system adds the answer
+            session.commit(PendingIntent.getBroadcast(this, 0, Intent(this, InstallAnswer::class.java), PendingIntent.FLAG_UPDATE_CURRENT or mutable).intentSender)
+        }
+        null
+    } catch (e: Exception) {
+        "${e.message}"
+    }
+
+    /** `what`: "search", "link" or "stream". JSON as from yt-dlp, or its "error" and that error's class. */
+    fun youtube(what: String, text: String): String = try {
+        when (what) {
+            "search" -> YouTube.search(text)
+            "link" -> YouTube.link(text)
+            else -> YouTube.stream(text)
+        }
+    } catch (e: Throwable) { // the extractor meets a page it does not know
+        JSONObject().put("error", "${e.javaClass.simpleName}: ${e.message}")
+    }.toString()
+
+    fun askText(title: String, text: String): String? = ask { b, done ->
+        val edit = EditText(this).apply {
+            hint = title
+            setText(text)
+            setSelection(this.text.length)
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setOnEditorActionListener { _, _, _ -> done(this.text.toString()); true }
+        }
+        b.setView(edit) // no title: in landscape a phone keyboard leaves room for one line
+            .apply {
+                if (isTv()) { // a phone has the keyboard's own button and back
+                    setPositiveButton(t("ตกลง", "OK")) { _, _ -> done(edit.text.toString()) }
+                    setNegativeButton(t("ยกเลิก", "Cancel"), null)
+                }
+            }
+            .create().apply {
+                window!!.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+                show()
+            }
+    }
+
+    /** Folders to start from: the shared storage and every USB drive or SD card. */
+    private fun drives(): List<File> = (listOf(Environment.getExternalStorageDirectory()) +
+        getExternalFilesDirs(null).filterNotNull().map { File(it.path.substringBefore("/Android/data/")) } +
+        File("/storage").listFiles().orEmpty().filter { it.canRead() && it.name != "self" && it.name != "emulated" }).distinct()
+
+    /**
+     * Browse for `what`: "file", "files", "folder" or "save" (a folder to put `name` in).
+     * The chosen paths, a line each. Paths and not content URIs: a song is several files side by side.
+     */
+    fun pickPath(what: String, title: String, exts: String, start: String, name: String): String? {
+        val types = exts.split(",").filter { it.isNotEmpty() }
+        var dir: File? = File(start).takeIf { start.isNotEmpty() && it.canRead() && it.isDirectory && !it.path.startsWith(filesDir.parent!!) }
+        val picked = linkedSetOf<String>()
+        while (true) {
+            val here = dir
+            val drives = drives()
+            val inside = here?.listFiles().orEmpty().filter { !it.isHidden }.sortedBy { it.name.lowercase() }
+            val dirs = if (here == null) drives else inside.filter { it.isDirectory }
+            val files = if (what == "file" || what == "files") inside.filter { it.isFile && it.extension.lowercase() in types } else emptyList()
+            val rows = mutableListOf<Pair<String, () -> String?>>() // label, and the answer or null = go on browsing
+            if (here != null) {
+                if (what == "folder") rows += t("✔ เลือกโฟลเดอร์นี้", "✔ Choose this folder") to { here.path }
+                if (what == "save") rows += t("✔ บันทึกที่นี่", "✔ Save here") + ": $name" to { File(here, name).path }
+                rows += "↑ .." to { dir = if (here in drives) null else here.parentFile; null }
+            }
+            dirs.forEach { d -> rows += "📁 " + (if (here == null && d == drives.first()) t("ที่เก็บข้อมูลในเครื่อง", "Internal storage") else d.name) to { dir = d; null } }
+            files.forEach { f ->
+                rows += (if (f.path in picked) "☑ " else if (what == "files") "☐ " else "") + f.name to {
+                    if (what == "file") f.path else { if (!picked.remove(f.path)) picked += f.path; null }
+                }
+            }
+            val row = ask { b, done ->
+                b.setTitle(here?.path ?: title.ifEmpty { t("เลือกที่เก็บข้อมูล", "Choose a drive") })
+                    .setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, rows.map { it.first })) { _, i -> done("$i") }
+                    .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+                if (picked.isNotEmpty()) b.setPositiveButton(t("เพิ่ม ${picked.size} ไฟล์", "Add ${picked.size} files")) { _, _ -> done("done") }
+                b.create().apply {
+                    show()
+                    listView.setSelection(scroll)
+                }
+            } ?: return null
+            if (row == "done") return picked.joinToString("\n")
+            scroll = if (files.isNotEmpty() && what == "files" && row.toInt() >= rows.size - files.size) row.toInt() else 0
+            rows[row.toInt()].second()?.let { return it }
+        }
+    }
+
+    /** Row to come back to after ticking a file. */
+    private var scroll = 0
+}

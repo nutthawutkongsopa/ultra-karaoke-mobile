@@ -1,0 +1,3 @@
+# every 32-bit TV with enough memory has NEON; the synth needs it
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "target-feature=+neon"]
