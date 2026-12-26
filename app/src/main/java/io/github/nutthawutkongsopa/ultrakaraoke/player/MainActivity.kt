@@ -14,6 +14,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Process
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -69,6 +70,12 @@ class MainActivity : NativeActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        // winit ignores that the window is closed, and NativeActivity would wait here for its thread until the system gives up
+        Process.killProcess(Process.myPid())
+        super.onDestroy()
+    }
+
     companion object {
         init {
             System.loadLibrary("ultra_karaoke") // NativeActivity loads it too, but `left` needs it known here
@@ -91,6 +98,12 @@ class MainActivity : NativeActivity() {
 
     fun setEnglish(on: String): String? {
         english = on == "1"
+        return null
+    }
+
+    /** The player has ended: close its window, and with it the process. */
+    fun close(): String? {
+        runOnUiThread { finish() }
         return null
     }
 
