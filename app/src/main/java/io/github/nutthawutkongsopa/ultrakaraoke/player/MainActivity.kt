@@ -7,7 +7,9 @@ import android.Manifest.permission.WRITE_EXTERNAL_STORAGE
 import android.app.AlertDialog
 import android.app.NativeActivity
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
 import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
@@ -17,9 +19,11 @@ import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.text.InputType
+import android.util.Rational
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -31,6 +35,12 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CompletableFuture
 
+private var english = false
+
+fun t(th: String, en: String) = if (english) en else th
+
+fun isTv(c: Context) = c.getSystemService(UiModeManager::class.java).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+
 /**
  * The window of the player, which is Rust and draws everything itself. It calls the `String` methods
  * here (through `rfd/src/lib.rs`) for what only Java can do; they block its thread until the answer.
@@ -39,7 +49,6 @@ import java.util.concurrent.CompletableFuture
 class MainActivity : NativeActivity() {
     private var dialog: AlertDialog? = null
     private var answer: CompletableFuture<String?>? = null
-    private var english = false
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -65,12 +74,44 @@ class MainActivity : NativeActivity() {
         super.onPause()
     }
 
-    /** Tells the player to pause. */
-    private external fun left()
+    /** What is seen goes on in a small window above the other apps; what is only heard needs none. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val song = PlayOn.song
+        // Android's own question about a permission counts as leaving too
+        if (!song.playing || !song.seen || allowed?.isDone == false || !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        pip(true) // before the window stops being the front one, or the player would rest
+        val on = runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()) }.getOrDefault(false)
+        if (on) playOn() else pip(false) // the user can forbid it
+    }
 
+    override fun onPictureInPictureModeChanged(on: Boolean, config: Configuration) {
+        super.onPictureInPictureModeChanged(on, config)
+        pip(on)
+    }
+
+    private fun playOn() = runCatching { startService(Intent(this, PlayOn::class.java)) }.isSuccess
+
+    /** The song goes on behind other apps, but not on a TV that was turned off. */
     override fun onStop() {
-        left()
+        // (paused in the small window, it can still be told to go on)
+        val on = (PlayOn.song.playing || PlayOn.on) && (!isTv(this) || getSystemService(PowerManager::class.java).isInteractive) && playOn()
+        left(on)
         super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!isInPictureInPictureMode) stopService(Intent(this, PlayOn::class.java))
+    }
+
+    /** What plays now: `on` = "1", or "0" while paused; `seen` = "1": see `Song`; no title = nothing. */
+    fun song(title: String, artist: String, on: String, seen: String): String? {
+        runOnUiThread {
+            PlayOn.now(Song(title, artist, on == "1", seen == "1"))
+            if (on == "1" && isInPictureInPictureMode && !PlayOn.on) playOn() // the queue had ended there
+        }
+        return null
     }
 
     override fun onDestroy() {
@@ -82,8 +123,17 @@ class MainActivity : NativeActivity() {
 
     companion object {
         init {
-            System.loadLibrary("ultra_karaoke") // NativeActivity loads it too, but `left` needs it known here
+            System.loadLibrary("ultra_karaoke") // NativeActivity loads it too, but the functions below need it known here
         }
+
+        /** Tells the player that it is no longer seen; without `keep` it pauses. */
+        @JvmStatic external fun left(keep: Boolean)
+
+        /** The window is a small one above other apps, or no longer. */
+        @JvmStatic external fun pip(on: Boolean)
+
+        /** One of the numbers in `PlayOn`. */
+        @JvmStatic external fun command(what: Int)
     }
 
     /** Show a dialog and wait for what it answers; null = closed without one. */
@@ -98,8 +148,6 @@ class MainActivity : NativeActivity() {
         return result.get()
     }
 
-    private fun t(th: String, en: String) = if (english) en else th
-
     fun setEnglish(on: String): String? {
         english = on == "1"
         return null
@@ -111,12 +159,10 @@ class MainActivity : NativeActivity() {
         return null
     }
 
-    private fun isTv() = getSystemService(UiModeManager::class.java).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
-
     /** "tv" or "phone", and this device's name, a line each. */
     fun device(): String {
         val name = Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL
-        return (if (isTv()) "tv" else "phone") + "\n" + name
+        return (if (isTv(this)) "tv" else "phone") + "\n" + name
     }
 
     /** Hand an update of this app to the system, which asks the user (see InstallAnswer). Null or what went wrong. */
@@ -202,7 +248,7 @@ class MainActivity : NativeActivity() {
         }
         b.setView(frame) // no title: in landscape a phone keyboard leaves room for one line
             .apply {
-                if (isTv()) { // a phone has the keyboard's own button and back
+                if (isTv(b.context)) { // a phone has the keyboard's own button and back
                     setPositiveButton(t("ตกลง", "OK")) { _, _ -> done(edit.text.toString()) }
                     setNegativeButton(t("ยกเลิก", "Cancel"), null)
                 }
