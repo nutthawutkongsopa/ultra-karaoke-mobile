@@ -1,5 +1,7 @@
 package io.github.nutthawutkongsopa.ultrakaraoke.player
 
+import android.Manifest.permission.ACCESS_COARSE_LOCATION
+import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.Manifest.permission.READ_EXTERNAL_STORAGE
 import android.Manifest.permission.WRITE_EXTERNAL_STORAGE
 import android.app.AlertDialog
@@ -11,6 +13,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.wifi.WifiManager
+import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -71,6 +74,7 @@ class MainActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        wifi.end()
         // winit ignores that the window is closed, and NativeActivity would wait here for its thread until the system gives up
         Process.killProcess(Process.myPid())
         super.onDestroy()
@@ -127,6 +131,40 @@ class MainActivity : NativeActivity() {
         null
     } catch (e: Exception) {
         "${e.message}"
+    }
+
+    private val wifi by lazy { OwnWifi(this) }
+    private var allowed: CompletableFuture<Boolean>? = null
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
+        if (code == 2) allowed?.complete(checkSelfPermission(ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+    }
+
+    /** Make this device's own Wi-Fi. "on", its number for `ownWifiOff`, name, password and address, a line each; "refused"; or "error" and why. */
+    fun ownWifi(password: String): String {
+        if (checkSelfPermission(ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            val answer = CompletableFuture<Boolean>()
+            runOnUiThread {
+                allowed = answer
+                requestPermissions(arrayOf(ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION), 2)
+            }
+            if (!answer.get()) return "refused"
+        }
+        return try {
+            wifi.open(password)
+        } catch (e: Exception) {
+            "error\n" + when ((e as? OwnWifi.Failed)?.why) {
+                OwnWifi.OFF -> t("กรุณาเปิด Wi-Fi ของเครื่องนี้ก่อน", "Turn this device's Wi-Fi on first")
+                OwnWifi.IN_USE -> t("เครื่องนี้กำลังใช้ Wi-Fi Direct กับอย่างอื่น", "Wi-Fi Direct is in use for something else")
+                WifiP2pManager.P2P_UNSUPPORTED -> t("เครื่องนี้ไม่มี Wi-Fi Direct", "This device has no Wi-Fi Direct")
+                else -> "Wi-Fi Direct: ${e.message}"
+            }
+        }
+    }
+
+    fun ownWifiOff(number: String): String? {
+        wifi.close(number.toInt())
+        return null
     }
 
     /** `what`: "search", "link" or "stream". JSON as from yt-dlp, or its "error" and that error's class. */
