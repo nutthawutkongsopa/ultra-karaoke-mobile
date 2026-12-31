@@ -14,6 +14,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
@@ -21,16 +22,20 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.os.Process
+import android.os.storage.StorageManager
 import android.provider.Settings
 import android.text.InputType
 import android.util.Rational
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CompletableFuture
@@ -261,10 +266,42 @@ class MainActivity : NativeActivity() {
             }
     }
 
-    /** Folders to start from: the shared storage and every USB drive or SD card. */
-    private fun drives(): List<File> = (listOf(Environment.getExternalStorageDirectory()) +
-        getExternalFilesDirs(null).filterNotNull().map { File(it.path.substringBefore("/Android/data/")) } +
-        File("/storage").listFiles().orEmpty().filter { it.canRead() && it.name != "self" && it.name != "emulated" }).distinct()
+    /** Folders to start from and their names: the shared storage and every USB drive or SD card, also one this app may not read yet. */
+    private fun drives(): Map<File, String> {
+        val drives = linkedMapOf(Environment.getExternalStorageDirectory() to t("ที่เก็บข้อมูลในเครื่อง", "Internal storage"))
+        for (v in getSystemService(StorageManager::class.java).storageVolumes) {
+            val id = v.uuid ?: continue
+            if (v.isPrimary || v.state !in listOf(Environment.MEDIA_MOUNTED, Environment.MEDIA_MOUNTED_READ_ONLY)) continue
+            // phones mount a USB drive only at the second path, which takes "all files access"
+            val paths = listOf(File("/storage/$id"), File("/mnt/media_rw/$id"))
+            drives[paths.find { it.canRead() } ?: paths[1]] = v.getDescription(this).takeUnless { it.isNullOrBlank() || it == id }
+                ?: t("ไดรฟ์ภายนอก", "External drive") + " ($id)" // it has no name of its own
+        }
+        File("/storage").listFiles().orEmpty().filter { it.canRead() && it.name != "self" && it.name != "emulated" }
+            .forEach { drives.putIfAbsent(it, it.name) }
+        return drives
+    }
+
+    /** A drive that cannot be read: ask for "all files access", or say what else to do. */
+    private fun askAllFiles() {
+        val can = Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()
+        val go = ask { b, done ->
+            b.setMessage(when {
+                can -> t("ต้องอนุญาตให้แอปเข้าถึงไฟล์ทั้งหมดก่อน จึงจะอ่านไดรฟ์นี้ได้ เมื่ออนุญาตแล้ว ให้ปิดแอปและเปิดใหม่",
+                    "To read this drive, allow the app to access all files. Then close the app and open it again.")
+                Build.VERSION.SDK_INT >= 30 -> t("ยังอ่านไดรฟ์นี้ไม่ได้ ให้ปิดแอปและเปิดใหม่", "This drive cannot be read yet. Close the app and open it again.")
+                else -> t("Android รุ่นนี้ไม่ให้แอปอ่านไดรฟ์นี้ ให้คัดลอกไฟล์มาไว้ในเครื่อง", "This Android version does not let apps read this drive. Copy the files to this device.")
+            })
+            if (can) b.setPositiveButton(t("ไปที่การตั้งค่า", "Open settings")) { _, _ -> done("go") }
+            b.setNegativeButton(if (can) t("ยกเลิก", "Cancel") else t("ปิด", "Close"), null).show()
+        }
+        if (go == null || Build.VERSION.SDK_INT < 30) return
+        runOnUiThread {
+            runCatching { startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))) }
+                .recoverCatching { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                .onFailure { Toast.makeText(this, t("เครื่องนี้ไม่มีหน้าตั้งค่านี้", "This device has no such settings page"), Toast.LENGTH_LONG).show() }
+        }
+    }
 
     /**
      * Browse for `what`: "file", "files", "folder" or "save" (a folder to put `name` in).
@@ -278,23 +315,29 @@ class MainActivity : NativeActivity() {
             val here = dir
             val drives = drives()
             val inside = here?.listFiles().orEmpty().filter { !it.isHidden }.sortedBy { it.name.lowercase() }
-            val dirs = if (here == null) drives else inside.filter { it.isDirectory }
+            val dirs = if (here == null) drives.keys.toList() else inside.filter { it.isDirectory }
             val files = if (what == "file" || what == "files") inside.filter { it.isFile && it.extension.lowercase() in types } else emptyList()
-            val rows = mutableListOf<Pair<String, () -> String?>>() // label, and the answer or null = go on browsing
+            val rows = mutableListOf<Row>()
             if (here != null) {
-                if (what == "folder") rows += t("✔ เลือกโฟลเดอร์นี้", "✔ Choose this folder") to { here.path }
-                if (what == "save") rows += t("✔ บันทึกที่นี่", "✔ Save here") + ": $name" to { File(here, name).path }
-                rows += "↑ .." to { dir = if (here in drives) null else here.parentFile; null }
+                if (what == "folder") rows += Row(R.drawable.check, t("เลือกโฟลเดอร์นี้", "Choose this folder")) { here.path }
+                if (what == "save") rows += Row(R.drawable.check, t("บันทึกที่นี่", "Save here") + ": $name") { File(here, name).path }
+                if (drives.size > 1) rows += Row(R.drawable.drive, t("เปลี่ยนที่เก็บข้อมูล", "Change storage")) { dir = null; null }
+                rows += Row(R.drawable.up, "..") { dir = if (here in drives) null else here.parentFile; null }
             }
-            dirs.forEach { d -> rows += "📁 " + (if (here == null && d == drives.first()) t("ที่เก็บข้อมูลในเครื่อง", "Internal storage") else d.name) to { dir = d; null } }
+            dirs.forEach { d ->
+                rows += Row(if (here == null) R.drawable.drive else R.drawable.folder, if (here == null) drives.getValue(d) else d.name) {
+                    if (here == null && !d.canRead()) askAllFiles() else dir = d
+                    null
+                }
+            }
             files.forEach { f ->
-                rows += (if (f.path in picked) "☑ " else if (what == "files") "☐ " else "") + f.name to {
+                rows += Row(if (f.path in picked) R.drawable.box_on else if (what == "files") R.drawable.box else R.drawable.file, f.name) {
                     if (what == "file") f.path else { if (!picked.remove(f.path)) picked += f.path; null }
                 }
             }
             val row = ask { b, done ->
                 b.setTitle(here?.path ?: title.ifEmpty { t("เลือกที่เก็บข้อมูล", "Choose a drive") })
-                    .setAdapter(ArrayAdapter(b.context, android.R.layout.simple_list_item_1, rows.map { it.first })) { _, i -> done("$i") }
+                    .setAdapter(rowsOf(b.context, rows)) { _, i -> done("$i") }
                     .setNegativeButton(t("ยกเลิก", "Cancel"), null)
                 if (picked.isNotEmpty()) b.setPositiveButton(t("เพิ่ม ${picked.size} ไฟล์", "Add ${picked.size} files")) { _, _ -> done("done") }
                 b.create().apply {
@@ -304,7 +347,17 @@ class MainActivity : NativeActivity() {
             } ?: return null
             if (row == "done") return picked.joinToString("\n")
             scroll = if (files.isNotEmpty() && what == "files" && row.toInt() >= rows.size - files.size) row.toInt() else 0
-            rows[row.toInt()].second()?.let { return it }
+            rows[row.toInt()].pick()?.let { return it }
+        }
+    }
+
+    /** `pick` gives the answer, or null = go on browsing. */
+    private class Row(val icon: Int, val label: String, val pick: () -> String?)
+
+    private fun rowsOf(c: Context, rows: List<Row>) = object : ArrayAdapter<String>(c, android.R.layout.simple_list_item_1, rows.map { it.label }) {
+        override fun getView(i: Int, old: View?, parent: ViewGroup) = super.getView(i, old, parent).also {
+            (it as TextView).setCompoundDrawablesRelativeWithIntrinsicBounds(rows[i].icon, 0, 0, 0)
+            it.compoundDrawablePadding = (16 * resources.displayMetrics.density).toInt()
         }
     }
 
