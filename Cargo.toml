@@ -1,6 +1,6 @@
 [package]
 name = "ultra-karaoke-mobile"
-version = "0.27.0"
+version = "0.28.0"
 edition = "2024"
 license = "GPL-3.0-or-later" # the APK ships NewPipe Extractor and libmpv, both GPLv3
 
@@ -40,6 +40,7 @@ ureq = "3.6.0"
 vst3 = "0.3.0"
 x11rb = "0.13.2"
 winit = "0.30"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [profile.release]
 strip = true
