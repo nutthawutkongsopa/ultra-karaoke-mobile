@@ -1,6 +1,6 @@
 # Ultra Karaoke สำหรับ Android
 
-[Ultra Karaoke](https://github.com/nutthawutkongsopa/ultra-karaoke) สำหรับโทรทัศน์ Android (Android TV, Google TV) โทรศัพท์ และแท็บเล็ต ใช้งานด้วยรีโมตของโทรทัศน์หรือสัมผัสหน้าจอ
+[Ultra Karaoke](https://github.com/ultrakaraoke/ultra-karaoke) สำหรับโทรทัศน์ Android (Android TV, Google TV) โทรศัพท์ และแท็บเล็ต ใช้งานด้วยรีโมตของโทรทัศน์หรือสัมผัสหน้าจอ
 
 - เล่นไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ ปรับคีย์ เทมโป และเสียงร้องได้
 - ค้นหาและเล่นคาราโอเกะจาก YouTube แบบสตรีม ไม่เก็บไฟล์ไว้ในเครื่อง
@@ -8,7 +8,7 @@
 - ส่งภาพไปมือถือ แท็บเล็ต หรือทีวีเครื่องอื่นผ่านเครือข่ายหรือ Wi-Fi ที่เครื่องนี้ปล่อยเอง เปิดดูด้วยเบราว์เซอร์ (เมนู › จอ 2)
 - เล่นเพลงต่อเมื่อกดปุ่มโฮม สลับแอป หรือปิดหน้าจอโทรศัพท์ พัก ข้ามเพลง หรือหยุดได้จากการแจ้งเตือน
 - วิดีโอและภาพบนจอ 2 เล่นต่อในหน้าต่างเล็กเมื่อกดปุ่มโฮม (เครื่องที่รองรับ Picture-in-Picture)
-- ควบคุมจากโทรศัพท์ด้วย [Ultra Karaoke Remote](https://github.com/nutthawutkongsopa/ultra-karaoke-remote)
+- ควบคุมจากโทรศัพท์ด้วย [Ultra Karaoke Remote](https://github.com/ultrakaraoke/ultra-karaoke-remote)
 
 รองรับ Android 8 ขึ้นไป ทั้งแบบ 32 และ 64 บิต
 
@@ -38,7 +38,7 @@
 
 ```sh
 rustup target add armv7-linux-androideabi aarch64-linux-android
-git clone --recurse-submodules https://github.com/nutthawutkongsopa/ultra-karaoke-mobile
+git clone --recurse-submodules https://github.com/ultrakaraoke/ultra-karaoke-mobile
 cd ultra-karaoke-mobile
 ./gradlew assembleRelease
 ```
