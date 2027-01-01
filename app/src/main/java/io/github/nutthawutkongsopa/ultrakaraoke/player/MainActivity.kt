@@ -184,6 +184,28 @@ class MainActivity : NativeActivity() {
         "${e.message}"
     }
 
+    private var wallpaper: Wallpaper? = null
+
+    /** Play the page `path` as the background; empty = none. */
+    fun wallpaper(path: String, script: String): String? {
+        runOnUiThread {
+            wallpaper?.close()
+            wallpaper = null
+            if (path.isNotEmpty()) try {
+                wallpaper = Wallpaper(this, File(path), script)
+            } catch (e: Throwable) {
+                Wallpaper.failed("WebView: ${e.message}")
+            }
+        }
+        return null
+    }
+
+    /** What the music sounds like now, for that page. */
+    fun hear(levels: String): String? {
+        runOnUiThread { wallpaper?.hear(levels) }
+        return null
+    }
+
     private val wifi by lazy { OwnWifi(this) }
     private var allowed: CompletableFuture<Boolean>? = null
 
